@@ -1,0 +1,490 @@
+service: rimac-appointment-backend
+
+frameworkVersion: '3'
+
+package:
+  patterns:
+    - 'dist/**'
+    - '!node_modules/**'
+    - 'node_modules/uuid/**'
+    - 'node_modules/mysql2/**'
+    - 'node_modules/sqlstring/**'
+    - 'node_modules/lru.min/**'
+    - 'node_modules/named-placeholders/**'
+    - 'node_modules/seq-queue/**'
+    - 'node_modules/denque/**'
+    - 'node_modules/long/**'
+    - 'node_modules/iconv-lite/**'
+    - 'node_modules/safer-buffer/**'
+    - 'node_modules/aws-ssl-profiles/**'
+    - 'node_modules/generate-function/**'
+    - '!node_modules/aws-sdk/**'
+    - '!src/**'
+    - '!tests/**'
+    - '!docs/**'
+    - '!*.md'
+    - '!jest.config.js'
+    - '!webpack.config.js'
+    - '!tsconfig.json'
+    - '!.git/**'
+    - '!.vscode/**'
+
+provider:
+  name: aws
+  runtime: nodejs16.x
+  region: us-east-1
+  stage: ${opt:stage, 'dev'}
+  vpc:
+    securityGroupIds:
+      - !Ref LambdaSecurityGroup
+    subnetIds:
+      - !Ref PrivateSubnet1
+      - !Ref PrivateSubnet2
+  environment:
+    APPOINTMENTS_TABLE: ${self:service}-appointments-${self:provider.stage}
+    SNS_TOPIC_ARN: !Ref AppointmentTopic
+    EVENTBRIDGE_BUS: ${self:service}-eventbus-${self:provider.stage}
+    SQS_PE_URL: !Ref AppointmentQueuePE
+    SQS_CL_URL: !Ref AppointmentQueueCL
+    SQS_COMPLETION_URL: !Ref CompletionQueue
+    # RDS Connection Variables
+    DB_PE_HOST: !GetAtt RDSInstancePE.Endpoint.Address
+    DB_PE_PORT: !GetAtt RDSInstancePE.Endpoint.Port
+    DB_PE_NAME: rimac_appointments_pe
+    DB_PE_USER: admin
+    DB_PE_PASSWORD: ${self:custom.dbPasswords.pe.${self:provider.stage}}
+    DB_CL_HOST: !GetAtt RDSInstanceCL.Endpoint.Address
+    DB_CL_PORT: !GetAtt RDSInstanceCL.Endpoint.Port
+    DB_CL_NAME: rimac_appointments_cl
+    DB_CL_USER: admin
+    DB_CL_PASSWORD: ${self:custom.dbPasswords.cl.${self:provider.stage}}
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:Query
+            - dynamodb:Scan
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+          Resource: !GetAtt AppointmentsTable.Arn
+        - Effect: Allow
+          Action:
+            - sns:Publish
+          Resource: !Ref AppointmentTopic
+        - Effect: Allow
+          Action:
+            - sqs:SendMessage
+            - sqs:ReceiveMessage
+            - sqs:DeleteMessage
+            - sqs:GetQueueAttributes
+          Resource:
+            - !GetAtt AppointmentQueuePE.Arn
+            - !GetAtt AppointmentQueueCL.Arn
+            - !GetAtt CompletionQueue.Arn
+        - Effect: Allow
+          Action:
+            - events:PutEvents
+          Resource: !GetAtt AppointmentEventBus.Arn
+        - Effect: Allow
+          Action:
+            - rds:DescribeDBInstances
+            - rds:Connect
+          Resource: 
+            - !Sub "arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:*"
+
+plugins:
+  - serverless-offline
+
+custom:
+  dbPasswords:
+    pe:
+      dev: RimacPE2025!
+      prod: RimacPE2025#Prod!
+    cl:
+      dev: RimacCL2025!
+      prod: RimacCL2025#Prod!
+  dbConfig:
+    dev:
+      instanceClass: db.t3.micro
+      allocatedStorage: 20
+      multiAZ: false
+    prod:
+      instanceClass: db.t3.small
+      allocatedStorage: 100
+      multiAZ: true
+
+functions:
+  appointment:
+    handler: dist/handlers/appointment.handler
+    events:
+      - http:
+          path: appointments
+          method: post
+          cors: true
+      - http:
+          path: appointments/{insuredId}
+          method: get
+          cors: true
+      - sqs:
+          arn: !GetAtt CompletionQueue.Arn
+          batchSize: 10
+
+  appointmentPE:
+    handler: dist/handlers/appointmentPE.handler
+    events:
+      - sqs:
+          arn: !GetAtt AppointmentQueuePE.Arn
+          batchSize: 10
+
+  appointmentCL:
+    handler: dist/handlers/appointmentCL.handler
+    events:
+      - sqs:
+          arn: !GetAtt AppointmentQueueCL.Arn
+          batchSize: 10
+
+resources:
+  Resources:
+    # DynamoDB Table
+    AppointmentsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.APPOINTMENTS_TABLE}
+        AttributeDefinitions:
+          - AttributeName: insuredId
+            AttributeType: S
+          - AttributeName: appointmentId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: insuredId
+            KeyType: HASH
+          - AttributeName: appointmentId
+            KeyType: RANGE
+        BillingMode: PAY_PER_REQUEST
+
+    # SNS Topic
+    AppointmentTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:service}-appointments-${self:provider.stage}
+
+    # SNS Subscriptions
+    AppointmentSubscriptionPE:
+      Type: AWS::SNS::Subscription
+      Properties:
+        Protocol: sqs
+        TopicArn: !Ref AppointmentTopic
+        Endpoint: !GetAtt AppointmentQueuePE.Arn
+        FilterPolicy:
+          countryISO: ["PE"]
+
+    AppointmentSubscriptionCL:
+      Type: AWS::SNS::Subscription
+      Properties:
+        Protocol: sqs
+        TopicArn: !Ref AppointmentTopic
+        Endpoint: !GetAtt AppointmentQueueCL.Arn
+        FilterPolicy:
+          countryISO: ["CL"]
+
+    # SQS Queues
+    AppointmentQueuePE:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-appointments-pe-${self:provider.stage}
+        VisibilityTimeout: 300
+
+    AppointmentQueueCL:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-appointments-cl-${self:provider.stage}
+        VisibilityTimeout: 300
+
+    CompletionQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-completion-${self:provider.stage}
+        VisibilityTimeout: 300
+
+    # SQS Policies for SNS
+    AppointmentQueuePEPolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - !Ref AppointmentQueuePE
+        PolicyDocument:
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: sns.amazonaws.com
+              Action: sqs:SendMessage
+              Resource: !GetAtt AppointmentQueuePE.Arn
+              Condition:
+                ArnEquals:
+                  aws:SourceArn: !Ref AppointmentTopic
+
+    AppointmentQueueCLPolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - !Ref AppointmentQueueCL
+        PolicyDocument:
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: sns.amazonaws.com
+              Action: sqs:SendMessage
+              Resource: !GetAtt AppointmentQueueCL.Arn
+              Condition:
+                ArnEquals:
+                  aws:SourceArn: !Ref AppointmentTopic
+
+    # EventBridge
+    AppointmentEventBus:
+      Type: AWS::Events::EventBus
+      Properties:
+        Name: ${self:service}-eventbus-${self:provider.stage}
+
+    # EventBridge Rules
+    CompletionRule:
+      Type: AWS::Events::Rule
+      Properties:
+        EventBusName: !Ref AppointmentEventBus
+        EventPattern:
+          source: ["appointment.service"]
+          detail-type: ["Appointment Completed"]
+        Targets:
+          - Arn: !GetAtt CompletionQueue.Arn
+            Id: CompletionTarget
+
+    # EventBridge Permission for SQS
+    CompletionQueuePolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - !Ref CompletionQueue
+        PolicyDocument:
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: events.amazonaws.com
+              Action: sqs:SendMessage
+              Resource: !GetAtt CompletionQueue.Arn
+
+    # RDS Subnet Group
+    DBSubnetGroup:
+      Type: AWS::RDS::DBSubnetGroup
+      Properties:
+        DBSubnetGroupDescription: Subnet group for RDS instances
+        SubnetIds:
+          - !Ref PrivateSubnet1
+          - !Ref PrivateSubnet2
+        Tags:
+          - Key: Name
+            Value: ${self:service}-db-subnet-group-${self:provider.stage}
+
+    # VPC for RDS
+    VPC:
+      Type: AWS::EC2::VPC
+      Properties:
+        CidrBlock: 10.0.0.0/16
+        EnableDnsHostnames: true
+        EnableDnsSupport: true
+        Tags:
+          - Key: Name
+            Value: ${self:service}-vpc-${self:provider.stage}
+
+    # Internet Gateway
+    InternetGateway:
+      Type: AWS::EC2::InternetGateway
+      Properties:
+        Tags:
+          - Key: Name
+            Value: ${self:service}-igw-${self:provider.stage}
+
+    InternetGatewayAttachment:
+      Type: AWS::EC2::VPCGatewayAttachment
+      Properties:
+        InternetGatewayId: !Ref InternetGateway
+        VpcId: !Ref VPC
+
+    # Public Subnet for NAT Gateway
+    PublicSubnet:
+      Type: AWS::EC2::Subnet
+      Properties:
+        VpcId: !Ref VPC
+        CidrBlock: 10.0.0.0/24
+        AvailabilityZone: ${self:provider.region}a
+        MapPublicIpOnLaunch: true
+        Tags:
+          - Key: Name
+            Value: ${self:service}-public-subnet-${self:provider.stage}
+
+    # Private Subnets for RDS
+    PrivateSubnet1:
+      Type: AWS::EC2::Subnet
+      Properties:
+        VpcId: !Ref VPC
+        CidrBlock: 10.0.1.0/24
+        AvailabilityZone: ${self:provider.region}a
+        Tags:
+          - Key: Name
+            Value: ${self:service}-private-subnet-1-${self:provider.stage}
+
+    PrivateSubnet2:
+      Type: AWS::EC2::Subnet
+      Properties:
+        VpcId: !Ref VPC
+        CidrBlock: 10.0.2.0/24
+        AvailabilityZone: ${self:provider.region}b
+        Tags:
+          - Key: Name
+            Value: ${self:service}-private-subnet-2-${self:provider.stage}
+
+    # NAT Gateway
+    NatGatewayEIP:
+      Type: AWS::EC2::EIP
+      DependsOn: InternetGatewayAttachment
+      Properties:
+        Domain: vpc
+
+    NatGateway:
+      Type: AWS::EC2::NatGateway
+      Properties:
+        AllocationId: !GetAtt NatGatewayEIP.AllocationId
+        SubnetId: !Ref PublicSubnet
+        Tags:
+          - Key: Name
+            Value: ${self:service}-nat-${self:provider.stage}
+
+    # Route Tables
+    PublicRouteTable:
+      Type: AWS::EC2::RouteTable
+      Properties:
+        VpcId: !Ref VPC
+        Tags:
+          - Key: Name
+            Value: ${self:service}-public-rt-${self:provider.stage}
+
+    PublicRoute:
+      Type: AWS::EC2::Route
+      DependsOn: InternetGatewayAttachment
+      Properties:
+        RouteTableId: !Ref PublicRouteTable
+        DestinationCidrBlock: 0.0.0.0/0
+        GatewayId: !Ref InternetGateway
+
+    PublicSubnetRouteTableAssociation:
+      Type: AWS::EC2::SubnetRouteTableAssociation
+      Properties:
+        RouteTableId: !Ref PublicRouteTable
+        SubnetId: !Ref PublicSubnet
+
+    PrivateRouteTable:
+      Type: AWS::EC2::RouteTable
+      Properties:
+        VpcId: !Ref VPC
+        Tags:
+          - Key: Name
+            Value: ${self:service}-private-rt-${self:provider.stage}
+
+    PrivateRoute:
+      Type: AWS::EC2::Route
+      Properties:
+        RouteTableId: !Ref PrivateRouteTable
+        DestinationCidrBlock: 0.0.0.0/0
+        NatGatewayId: !Ref NatGateway
+
+    PrivateSubnet1RouteTableAssociation:
+      Type: AWS::EC2::SubnetRouteTableAssociation
+      Properties:
+        RouteTableId: !Ref PrivateRouteTable
+        SubnetId: !Ref PrivateSubnet1
+
+    PrivateSubnet2RouteTableAssociation:
+      Type: AWS::EC2::SubnetRouteTableAssociation
+      Properties:
+        RouteTableId: !Ref PrivateRouteTable
+        SubnetId: !Ref PrivateSubnet2
+
+    # Security Group for RDS
+    DBSecurityGroup:
+      Type: AWS::EC2::SecurityGroup
+      Properties:
+        GroupDescription: Security group for RDS instances
+        VpcId: !Ref VPC
+        SecurityGroupIngress:
+          - IpProtocol: tcp
+            FromPort: 3306
+            ToPort: 3306
+            SourceSecurityGroupId: !Ref LambdaSecurityGroup
+        Tags:
+          - Key: Name
+            Value: ${self:service}-db-sg-${self:provider.stage}
+
+    # Security Group for Lambda
+    LambdaSecurityGroup:
+      Type: AWS::EC2::SecurityGroup
+      Properties:
+        GroupDescription: Security group for Lambda functions
+        VpcId: !Ref VPC
+        SecurityGroupEgress:
+          - IpProtocol: -1
+            CidrIp: 0.0.0.0/0
+        Tags:
+          - Key: Name
+            Value: ${self:service}-lambda-sg-${self:provider.stage}
+
+    # RDS Instance for Peru
+    RDSInstancePE:
+      Type: AWS::RDS::DBInstance
+      Properties:
+        DBInstanceIdentifier: ${self:service}-pe-${self:provider.stage}
+        DBName: rimac_appointments_pe
+        DBInstanceClass: ${self:custom.dbConfig.${self:provider.stage}.instanceClass}
+        Engine: mysql
+        EngineVersion: 8.0.43
+        MasterUsername: admin
+        MasterUserPassword: ${self:custom.dbPasswords.pe.${self:provider.stage}}
+        AllocatedStorage: ${self:custom.dbConfig.${self:provider.stage}.allocatedStorage}
+        StorageType: gp2
+        MultiAZ: ${self:custom.dbConfig.${self:provider.stage}.multiAZ}
+        DBSubnetGroupName: !Ref DBSubnetGroup
+        VPCSecurityGroups:
+          - !Ref DBSecurityGroup
+        BackupRetentionPeriod: 7
+        PubliclyAccessible: false
+        DeletionProtection: false
+        Tags:
+          - Key: Name
+            Value: ${self:service}-pe-${self:provider.stage}
+          - Key: Country
+            Value: PE
+
+    # RDS Instance for Chile
+    RDSInstanceCL:
+      Type: AWS::RDS::DBInstance
+      Properties:
+        DBInstanceIdentifier: ${self:service}-cl-${self:provider.stage}
+        DBName: rimac_appointments_cl
+        DBInstanceClass: ${self:custom.dbConfig.${self:provider.stage}.instanceClass}
+        Engine: mysql
+        EngineVersion: 8.0.43
+        MasterUsername: admin
+        MasterUserPassword: ${self:custom.dbPasswords.cl.${self:provider.stage}}
+        AllocatedStorage: ${self:custom.dbConfig.${self:provider.stage}.allocatedStorage}
+        StorageType: gp2
+        MultiAZ: ${self:custom.dbConfig.${self:provider.stage}.multiAZ}
+        DBSubnetGroupName: !Ref DBSubnetGroup
+        VPCSecurityGroups:
+          - !Ref DBSecurityGroup
+        BackupRetentionPeriod: 7
+        PubliclyAccessible: false
+        DeletionProtection: false
+        Tags:
+          - Key: Name
+            Value: ${self:service}-cl-${self:provider.stage}
+          - Key: Country
+            Value: CL

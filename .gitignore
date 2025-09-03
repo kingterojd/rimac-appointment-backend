@@ -1,0 +1,189 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Coverage and test reports
+coverage/
+.nyc_output/
+junit.xml
+
+# Serverless
+.serverless/
+
+# Environment variables
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env.*
+
+# AWS Credentials and Config
+.aws/
+aws-credentials
+credentials
+config
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+.aws-credentials
+aws-config
+
+# Serverless Secrets
+serverless-secrets.json
+secrets.json
+config.json
+environment.json
+
+# Database passwords and connections
+db-config.json
+database.env
+rds-config.json
+
+# API Keys and Tokens
+api-keys.json
+tokens.json
+.secrets/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+logs/
+*.log
+
+# Runtime data
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# ESLint
+.eslintcache
+
+# Optional npm cache directory
+.npm
+
+# Optional REPL history
+.node_repl_history
+
+# Webpack
+.webpack/
+
+# Terraform (if used)
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Jest cache
+.jest/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Temporary files
+tmp/
+temp/
+
+# Backup files
+*.backup
+*.bak
+*.tmp
+
+# Package lock files (if using npm)
+package-lock.json
+
+# AWS SAM
+.aws-sam/
+
+# CloudFormation templates (generated)
+.serverless_plugins/
+
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Docker
+.docker/
+Dockerfile*
+docker-compose*.yml
+
+# SSH keys
+*.pem
+*.key
+*.crt
+
+# MacOS
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+
+# Additional Security
+*.p8
+*.mobileprovision
+*.cer
+*.certSigningRequest
+local.properties
+keystore.properties
+
+# Sensitive configuration files
+app-config.json
+production-config.json
+staging-config.json
+dev-config.json
+lambda-config.json
+dynamodb-config.json
+sns-config.json
+sqs-config.json
+
+# Security tokens and auth
+.token
+auth-config.json
+jwt-secret.json
+oauth-config.json
+firebase-config.json
+google-credentials.json
+
+# Local development overrides
+.env.override
+.env.development.override
+.env.production.override
+
+# Backup and temp credentials
+*.credential
+*.secret
+.credentials/
